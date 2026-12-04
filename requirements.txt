@@ -1,0 +1,12 @@
+earthengine-api
+numpy
+pandas
+rasterio
+huggingface_hub
+google-api-python-client
+google-auth
+google-auth-oauthlib
+python-dotenv
+streamlit
+streamlit-folium
+folium

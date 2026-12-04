@@ -1,0 +1,196 @@
+
+""" Builds a pipeline for jobs"""
+from __future__ import annotations
+from dataclasses import dataclass
+from .config import Config
+from .regions import Site
+from .naming import job_file, s1s2_name, s1s2_folder, s1s2_dir
+from .datasets import cut_region, pieces_from_meta, describe, mangrove_ok, gedi_pixel_counts
+from .exports import latest_operations, export_to_drive, export_status, find_folder, drive_files, delete_file, download
+from googleapiclient.discovery import Resource
+from .hfpush import push_to_hf
+from .shots import shot_number_files
+from huggingface_hub import HfApi
+from huggingface_hub.errors import HfHubHTTPError
+from googleapiclient.errors import HttpError
+from google.auth.exceptions import RefreshError
+import ee
+import json
+
+@dataclass
+class Job:
+    site: Site
+    years: list[int]
+    regions: list[Site] # [site] if is small Site, list of piece names otherwise
+    tasks: dict[str, dict]
+    delete_local: bool
+
+    def save(self):
+        target_dir = job_file(self.site)
+        target_dir.parent.mkdir(parents = True, exist_ok = True)
+        with open(target_dir, 'w', encoding = 'utf-8') as f:
+            json.dump(self.to_dict(), f, indent = 2)
+
+    def to_dict(self):
+        regs = [s.to_dict() for s in self.regions]
+        return {'site' : self.site.to_dict(), 'years' : self.years,
+                'regions' : regs, 'tasks' : self.tasks,
+                'delete_local' : self.delete_local}
+
+    @classmethod
+    def load_job(cls, site: Site) -> Job | None:
+
+        target_dir = job_file(site)
+        if not target_dir.exists():
+            return None
+        with open(target_dir, encoding = 'utf-8') as f:
+            data = json.load(f)
+            data['site'] = Site(**data['site'])
+            regs, rep = data['regions'], []
+            for s in regs:
+                rep.append(Site(**s))
+            data['regions'] = sorted(rep, key = lambda x: x.name)
+            return Job(**data)
+
+
+def start_job(site: Site, years: list[int], delete_local: bool = False) -> Job:
+    '''Responsible for handling the job until its files are exported successfully to Drive.'''
+    job = Job.load_job(site)
+    if job is None:
+        job = Job(site = site, years = years, tasks = {}, delete_local = delete_local, regions = [])
+        job.regions = [site]
+        if site.tile_km2 is not None:
+            job.regions = pieces_from_meta(cut_region(site), site)
+    job.years = sorted(set(job.years) | set(years))
+    job.delete_local = delete_local
+    job.save()
+
+    running = latest_operations()
+    running = {k: v for k, v in running.items() if v['metadata'].get('state') in ['PENDING', 'RUNNING']}
+
+    for region in job.regions:
+        try:
+            info = describe(region)
+            mg_ok = mangrove_ok(info.gedi_proj)
+            counts = gedi_pixel_counts(info, mg_ok)
+        except Exception as e:
+            for y in years:
+                key = s1s2_name(region, y)[:100]
+                job.tasks[key] = {'region': region.name, 'country': region.country, 'year': y,
+                                  'task_id': None, 'stage': f'failed, error type {type(e).__name__}, error message: {str(e)[:300]}'}
+            job.save()
+            continue
+        for y in years:
+            key = s1s2_name(region, y)[:100]
+            try:
+                if key in job.tasks and job.tasks[key]['stage'] in ['exported', 'downloaded', 'shots_done', 'pushed', 'cleaned']:
+                    continue
+                status, task_id = export_to_drive(info, mg_ok, y, counts[str(y)], running) # The progress check happens
+                if status in ('started', 'running'):
+                    if key in job.tasks and task_id is None: # i.e. when the task exists
+                        job.tasks[key]['stage'] = status # Keep the existing task_id intact
+                    else:
+                        job.tasks[key] = {'region': region.name, 'country': region.country, 'year': y,
+                                          'task_id': task_id, 'stage': status}
+                else:
+                    job.tasks[key] = {'region': region.name, 'country': region.country, 'year': y,
+                                    'task_id': None, 'stage': None}
+                    if status in ('too_big', 'bad_bands'):
+                        job.tasks[key]['stage'] = f'failed: {status}'
+                    elif status == 'exists':
+                        job.tasks[key]['stage'] = 'downloaded'
+                    elif status == 'no_gedi':
+                        job.tasks[key]['stage'] = f'no_gedi'
+                    else:
+                        raise ValueError(f'unknown status {status}')
+                job.save()
+            except Exception as e:
+                job.tasks[key] = {'region': region.name, 'country': region.country, 'year': y,
+                                'task_id': None, 'stage': f'failed, error type {type(e).__name__}, error message: {str(e)[:300]}'}
+                job.save()
+
+    job.save()
+    return job
+
+def refresh_job(job: Job) -> list[dict]:
+    '''Check if the job succeeds to update the stage to exported. Checks for started or running tasks, then look
+    up on EE whether their statuses are updated to a new stage'''
+
+    tasks = job.tasks
+    names = [k for k, v in tasks.items() if tasks[k]['stage'] in ('started', 'running')]
+    e_status = export_status(names = names)
+    for k1, v1 in e_status.items():
+        if v1['state'] == 'SUCCEEDED':
+            tasks[k1]['stage'] = 'exported'
+            job.save()
+        if v1['state'] in ('FAILED', 'CANCELLED'):
+            tasks[k1]['stage'] = f'failed, Earth Engine refuses the task with message: {v1['fail_reason']}'
+            job.save()
+        # else: do not update
+    job.save()
+    return [{'name': k, **t, **e_status.get(k, {})} for k, t in job.tasks.items()]
+
+def finish_job(job: Job, service: Resource, api: HfApi):
+    """Finish the job by pushing exported tasks to Hugging Face."""
+    tasks = job.tasks
+
+    for region in job.regions:
+        try:
+            reg_dir = s1s2_dir(region)
+            info = describe(region)
+            mg_ok = mangrove_ok(info.gedi_proj)
+            folder_id = find_folder(service = service, name = s1s2_folder(region))
+            drive = drive_files(service = service, folder_id = folder_id) if folder_id else []
+        except Exception as e:
+            for k, task in job.tasks.items():
+                if task['region'] == region.name and task['country'] == region.country:
+                    task['stage'] = f'failed, error type {type(e).__name__}, error message: {str(e)[:300]}'
+            job.save()
+            continue
+        for y in job.years:
+            key = s1s2_name(region, y)
+            if key[:100] not in tasks: continue
+            task = tasks[key[:100]]
+            try:
+                to_download = [f for f in drive if f['name'] == f'{key}.tif' or (f['name'].startswith(f'{key}-') and f['name'].endswith('.tif'))]
+                if task['stage'] == 'exported':
+                    if not to_download:
+                        task['stage'] = 'failed, no such files found in Drive'
+                        job.save()
+                        continue
+                    for f in to_download:
+                        download(service = service, file = f, dest_dir = reg_dir)
+                    task['stage'] = 'downloaded'
+                    job.save()
+                if task['stage'] == 'downloaded':                      
+                    status, row = shot_number_files(info, mg_ok, y)
+                    if not (status == 'exists' or (status == 'done' and row['match'])): 
+                        task['stage'] = 'failed, shot_number row either not found or does not match'
+                        job.save()
+                        continue
+                    task['stage'] = 'shots_done'
+                    job.save()
+                if task['stage'] == 'shots_done':
+                    push_to_hf(region, api, [y])
+                    task['stage'] = 'pushed'
+                    job.save()
+                if task['stage'] == 'pushed':
+                    for f in to_download: 
+                        delete_file(service, f, reg_dir if job.delete_local else None)
+                    task['stage'] = 'cleaned'
+                    job.save()
+            except (HttpError, RefreshError, ee.EEException, HfHubHTTPError, OSError,
+                    RuntimeError, KeyError, ValueError, TypeError) as e:
+                task['stage'] = f'failed, error type {type(e).__name__}, error message: {str(e)[:200]}'
+                job.save()
+                continue                    
+                
+                    
+                    
+
+
+                
+
+
+    
+        

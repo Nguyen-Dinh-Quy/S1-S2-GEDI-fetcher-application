@@ -1,0 +1,11 @@
+# secrets: one copy per machine, never committed
+.env
+credentials.json
+
+# local data, jobs and the Drive sign-in
+work/
+docs/
+
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
