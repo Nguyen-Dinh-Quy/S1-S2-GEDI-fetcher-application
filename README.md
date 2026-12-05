@@ -49,7 +49,7 @@ python -m streamlit run app.py
 
 (`streamlit run app.py` also works if Python's Scripts folder is on your PATH.) The app opens in your browser.
 Stop it with **Ctrl+C** in the terminal. **After pulling code changes, stop and start it again**; reloading the
-browser page is not enough.
+browser page is not enough.  Or double click one of the two files, `Start (Windows).bat ` or `Start (Mac).command` to automatically download the requirements, and start the app.
 
 ### 1. Choose a site
 
