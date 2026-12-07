@@ -17,7 +17,7 @@ Files are about 1 GB per 1,000 km² per year, so downloads and uploads take a wh
 You need your own Google Cloud project and your own Drive. Nothing is shared between team members except the
 Hugging Face dataset.
 
-1. **Python 3.12 or newer**, then in this folder:
+1. **Python 3.13 or newer**, then in this folder:
    ```
    pip install -r requirements.txt
    ```
@@ -49,7 +49,8 @@ python -m streamlit run app.py
 
 (`streamlit run app.py` also works if Python's Scripts folder is on your PATH.) The app opens in your browser.
 Stop it with **Ctrl+C** in the terminal. **After pulling code changes, stop and start it again**; reloading the
-browser page is not enough.  Or double click one of the two files, `Start (Windows).bat ` or `Start (Mac).command` to automatically download the requirements, and start the app.
+browser page is not enough. Or double click one of the two files, `Start (Windows).bat ` or `Start (Mac).command` to automatically 
+download the requirements, and start the app.
 
 ### 1. Choose a site
 
