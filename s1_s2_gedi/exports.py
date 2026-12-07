@@ -6,6 +6,7 @@ from .datasets import gedi_pixel_counts, file_dims, build_dataset
 from .regioninfo import RegionInfo
 from .naming import s1s2_folder, s1s2_name, s1s2_dir
 from .config import Config
+from .settings import PersonalSettings as PS
 from pathlib import Path
 from googleapiclient.discovery import Resource
 from googleapiclient.http import MediaIoBaseDownload
@@ -26,7 +27,8 @@ def export_to_drive(info: RegionInfo, mg_ok: ee.Image, y: int, count: int, runni
         return 'exists', None
     if name[:100] in running:
         return 'running', None
-    if info.area_km2 > Config.get_max_site_km2() and not Config.get_allow_big_exports():
+    max_site_km2 = PS.get_max_site_km2()
+    if info.area_km2 > max_site_km2 and not Config.get_allow_big_exports():
         return 'too_big', None
     img = build_dataset(info, mg_ok, y)
     bands = img.bandNames().getInfo()    

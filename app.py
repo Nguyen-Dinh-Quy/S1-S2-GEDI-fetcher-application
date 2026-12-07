@@ -10,6 +10,7 @@ from s1_s2_gedi.auth import (init_ee, get_project, save_hf_token, save_project,
                              get_hf_token, drive_service, hf_api)
 from s1_s2_gedi.presets import all_sites, site_from_bbox, save_new_region
 from s1_s2_gedi.pipeline import Job, start_job, refresh_job, finish_job
+from s1_s2_gedi.settings import PersonalSettings as PS
 
 st.set_page_config(page_title = 'S1-S2_GEDI fetcher', layout = 'wide', page_icon ="🦈")
 if 'ee_ok' not in st.session_state:
@@ -67,6 +68,32 @@ with st.sidebar:
     else:
         st.warning('No token')
 
+    # Personal settings: locked once exports were started (this session, or a saved job for the site)
+    st.header('Settings')
+    site_has_job = 'site' in st.session_state and Job.load_job(st.session_state['site']) is not None
+    locked = st.session_state.get('job_started', False) or site_has_job
+    if locked:
+        st.caption('Locked: exports have been started for this site.')
+    with st.form('settings', border = False):
+        new_values = {
+            'S2_MAX_CLOUD': st.number_input('S2 max cloud (%)', 0.0, 100.0, PS.get_s2_max_cloud(), 1.0, disabled = locked),
+            'MIN_SENSITIVITY': st.number_input('GEDI min sensitivity', 0.0, 1.0, PS.get_min_sensitivity(), 0.01, disabled = locked),
+            'MANGROVE_MIN_FRACTION': st.number_input('Mangrove min fraction', 0.0, 1.0, PS.get_mangrove_min_fraction(), 0.05, disabled = locked),
+            'MAX_SITE_KM2': st.number_input('Max site area (km2)', 1.0, None, PS.get_max_site_km2(), 100.0, disabled = locked),
+            'TILE_KM2': st.number_input('Tile area (km2)', 1.0, None, PS.get_tile_km2(), 100.0, disabled = locked),
+            'MIN_PIECE_MANGROVE_KM2': st.number_input('Min mangrove per piece (km2)', 0.0, None, PS.get_min_piece_mangrove_km2(), 1.0, disabled = locked),
+        }
+        s1, s2 = st.columns(2)
+        save_settings = s1.form_submit_button('Save', disabled = locked, use_container_width = True)
+        reset_settings = s2.form_submit_button('Reset', disabled = locked, use_container_width = True)
+    if save_settings and not locked:
+        for k, v in new_values.items():
+            PS.set(k, v)
+        st.success('Settings saved')
+    if reset_settings and not locked:
+        PS.reset()
+        st.rerun()
+
 
 # Main tabs: choosing a saved site from the list or draw a new site
 tab_pick, tab_draw = st.tabs(['Pick a site', 'Draw a new site'])
@@ -75,7 +102,9 @@ with tab_pick:
     key = st.selectbox('Site', list(sites), format_func = lambda k: f'{k[0]} / {k[1]}') # select the site
     if st.button('Use this site'):
         st.session_state.pop('rows', None) # If use new site, session state (storing probably a past site) gets cleared
+        st.session_state.pop('job_started', None)
         st.session_state['site'] = sites[key]
+        st.rerun() # re-render the sidebar so the settings lock matches the new site
 
 with tab_draw:
     m = folium.Map(location = [10, 106], zoom_start = 5) # Location of SE Asia
@@ -96,7 +125,8 @@ with tab_draw:
         name = st.text_input('Type the name of the site')
 
         area = bbox_area(E, W, N, S)
-        st.caption(f'Site with coordinates [{W}, {E}, {N}, {S}] has bbox area {area:.2f} km2, will {'' if area > Config.get_tile_km2() else 'not'} be cut when exporting')
+        tile_km2 = PS.get_tile_km2()
+        st.caption(f'Site with coordinates [{W}, {E}, {N}, {S}] has bbox area {area:.2f} km2, will {'' if area > tile_km2 else 'not'} be cut when exporting')
         if not (country and name):
             st.info('Enter a country and a name')
         else:
@@ -104,6 +134,7 @@ with tab_draw:
                 site = site_from_bbox(E, W, N, S, country, name)
                 if st.button('Save this site'):
                     st.session_state.pop('rows', None)
+                    st.session_state.pop('job_started', None)
                     save_new_region(site, overwrite = False)
                     ok = True
                     st.session_state['site'] = site # Save the drawn site on session state
@@ -141,6 +172,7 @@ else:
             with st.spinner('Starting exports...'):
                 try: 
                     st.session_state.pop('rows', None)
+                    st.session_state['job_started'] = True # locks the settings in the sidebar
                     start_job(st.session_state['site'], years, delete_local)
                     ok = True
                 except Exception as e:

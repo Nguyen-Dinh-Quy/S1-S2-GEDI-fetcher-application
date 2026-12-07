@@ -6,6 +6,7 @@ from .regions import Site
 from .config import Config
 from .naming import window, tiling_file
 from .regioninfo import RegionInfo
+from .settings import PersonalSettings as PS
 
 # First 2 functions return modified images based on criteria
 def prepare_s2(image: ee.Image) -> ee.Image:
@@ -16,9 +17,10 @@ def prepare_s2(image: ee.Image) -> ee.Image:
 
 
 def gedi_quality(image: ee.Image) -> ee.Image:
+    min_sensitivity = PS.get_min_sensitivity()
     return (image.select('l4_quality_flag').eq(1)
             .And(image.select('degrade_flag').eq(0))
-            .And(image.select('sensitivity').gte(Config.get_min_sensitivity()))
+            .And(image.select('sensitivity').gte(min_sensitivity))
             .And(image.select('agbd').gte(0)))
 
 def worldcover() -> ee.Image:
@@ -31,7 +33,7 @@ def mangrove_ok(gedi_proj: ee.Projection) -> ee.Image:
     return (worldcover().eq(95).unmask(0)
             .reduceResolution(reducer = ee.Reducer.mean(), maxPixels = 1024)
             .reproject(crs = gedi_proj)
-            .gte(Config.get_mangrove_min_fraction() - 1e-6))
+            .gte(PS.get_mangrove_min_fraction() - 1e-6))
 
 
 def build_dataset(info: RegionInfo, mg_ok: ee.Image, year: int) -> ee.Image:
@@ -39,7 +41,7 @@ def build_dataset(info: RegionInfo, mg_ok: ee.Image, year: int) -> ee.Image:
     site, aoi= info.site, info.aoi
     start, end = window(year)
     s2 = (ee.ImageCollection('COPERNICUS/S2_SR_HARMONIZED').filterBounds(aoi).filterDate(start, end)
-          .filter(ee.Filter.lt('CLOUDY_PIXEL_PERCENTAGE', site.get_cloud_limit() if site.get_cloud_limit() is not None else Config.get_s2_max_cloud())).map(prepare_s2)
+          .filter(ee.Filter.lt('CLOUDY_PIXEL_PERCENTAGE', site.get_cloud_limit())).map(prepare_s2)
           .median().rename(['S2_' + b for b in Config.get_s2_bands()]).clip(aoi))
     s1 = (ee.ImageCollection('COPERNICUS/S1_GRD').filterBounds(aoi).filterDate(start, end)
           .filter(ee.Filter.eq('instrumentMode', 'IW'))
@@ -201,11 +203,12 @@ def cut_region(site: Site) -> dict[str, object]:
 
     if site.tile_km2 is None:
         raise ValueError(f'Site {site.name} must have a valid TILE_KM2 value')
-
+    
+    min_mangrove_km2 = PS.get_min_piece_mangrove_km2()
     aoi, how = resolve_aoi(site)
     path = tiling_file(site)
     params = {'aoi': site.aoi, 'tile_km2': site.tile_km2, 'snap_deg': Config.get_snap_deg(),
-              'min_mangrove_km2': Config.get_min_piece_mangrove_km2()}
+              'min_mangrove_km2': min_mangrove_km2}
     meta = None
     if path.exists():
         with open(path, encoding = 'utf-8') as f:
@@ -236,7 +239,7 @@ def cut_region(site: Site) -> dict[str, object]:
         area = mangrove_img.reduceRegion(reducer=ee.Reducer.sum(), geometry=part, scale=100,
                                          maxPixels=1e10, tileScale=4).get('area')
         m = ee.Number(ee.Algorithms.If(area, area, 0)).divide(1e6).getInfo()
-        keep = m >= Config.get_min_piece_mangrove_km2()
+        keep = m >= min_mangrove_km2
         meta['pieces'][str(k)] = {'bbox': bbox, 'mangrove_km2': round(m, 2), 'keep': keep}
         path.parent.mkdir(parents = True, exist_ok = True)
         with open(path, 'w', encoding = 'utf-8') as f:

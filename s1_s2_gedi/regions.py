@@ -3,6 +3,7 @@ import dataclasses
 from dataclasses import dataclass
 from . import config as c
 import re
+from .settings import PersonalSettings as PS
 
 @dataclass
 class Site:
@@ -15,7 +16,11 @@ class Site:
     parent_aoi: dict | None = None
 
     def get_cloud_limit(self) -> float:
-        return c.Config.get_s2_max_cloud() if self.s2_max_cloud is None else self.s2_max_cloud
+        if self.s2_max_cloud is not None:
+            return self.s2_max_cloud
+        else:
+            return PS.get_s2_max_cloud()
+        # return c.Config.get_s2_max_cloud() if self.s2_max_cloud is None else self.s2_max_cloud
 
     def __post_init__(self):
         self.country = self.country.strip()

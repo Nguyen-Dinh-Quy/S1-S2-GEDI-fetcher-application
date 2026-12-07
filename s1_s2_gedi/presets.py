@@ -4,6 +4,7 @@ from pathlib import Path
 from . import config as c
 from .regions import Site
 from .naming import site_file
+from .settings import PersonalSettings as PS
 
 PRESETS = {
     'VietNam': {
@@ -12,12 +13,12 @@ PRESETS = {
     },
     'Indonesia': {
         'Papua': {'aoi': {'type': 'gaul', 'level': 1, 'country': 'Indonesia', 'keywords': ['Papua']},
-                  'tile_km2': c.Config.get_tile_km2(), 's2_max_cloud': 60},
+                  'tile_km2': PS.get_tile_km2(), 's2_max_cloud': 60},
         'Sumatra': {'aoi': {'type': 'gaul', 'level': 1, 'country': 'Indonesia',
                             'keywords': ['Sumat', 'Aceh', 'Riau', 'Jambi', 'Bengkulu', 'Lampung', 'Bangka']},
-                    'tile_km2': c.Config.get_tile_km2()},
+                    'tile_km2': PS.get_tile_km2()},
         'Kalimantan': {'aoi': {'type': 'gaul', 'level': 1, 'country': 'Indonesia', 'keywords': ['Kalimantan']},
-                       'tile_km2': c.Config.get_tile_km2()},
+                       'tile_km2': PS.get_tile_km2()},
         'Bintuni': {'aoi': {'type': 'bbox', 'coords': [132.6, -2.75, 134.4, -1.85]}, 's2_max_cloud': 60},
     },
 }
@@ -108,7 +109,9 @@ def site_from_bbox(E: float, W: float, N: float, S: float, country: str, name: s
            'coords' : [W, S, E, N]}
 
     approx_area = bbox_area(E, W, N, S)
-    tile_km2 = c.Config.get_tile_km2() if c.Config.get_max_site_km2() < approx_area else None 
+    proxy_tile_km2 = PS.get_tile_km2()
+    max_site_km2 = PS.get_max_site_km2()
+    tile_km2 = proxy_tile_km2 if max_site_km2 < approx_area else None 
 
     return Site(name = name,
                 country = country,
